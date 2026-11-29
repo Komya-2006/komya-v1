@@ -1,10 +1,272 @@
 ---
-name: komya-corrections-v11
-title: "KOMYA v1.1 : épinglage, suppression de réseau, suppression de compte"
+name: komya-corrections-v12
+title: "KOMYA v1.2 : onglet Publier, statuts 24h, v1.1 conservée"
 type: text/markdown
 ---
 
-Correction v1.1 (épinglage, suppression de réseau, suppression de compte) — fichiers complets à remplacer.
+Vague v1.2 (onglet Publier central, statuts 24 h max 5, suppression de 7 ressources) + reprise de toute la v1.1. Fichiers complets.
+
+
+===== FICHIER : src/components/Statuses.tsx =====
+```tsx
+import { useCallback, useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import { supabase } from '../lib/supabase';
+import { frError } from '../lib/errors';
+import Avatar from './Avatar';
+
+type Status = { id: string; body: string; created_at: string; expires_at: string; author_id: string; profiles: { display_name: string; avatar_url?: string | null } | null };
+const MAX_ACTIFS = 5;
+
+export default function Statuses({ userId }: { userId: string }) {
+  const [list, setList] = useState<Status[]>([]);
+  const [draft, setDraft] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    const { data, error: err } = await supabase.from('statuses')
+      .select('id,body,created_at,expires_at,author_id,profiles(display_name,avatar_url)')
+      .gt('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: false }).limit(60);
+    if (err) { setError(frError(err)); return; }
+    setList((data ?? []) as unknown as Status[]);
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function publish(e: FormEvent) {
+    e.preventDefault(); setError('');
+    const { error: err } = await supabase.from('statuses').insert({
+      author_id: userId, body: draft.trim(), expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+    });
+    if (err) setError(frError(err)); else { setDraft(''); void load(); }
+  }
+  async function remove(id: string) {
+    const { error: err } = await supabase.from('statuses').delete().eq('id', id);
+    if (err) setError(frError(err)); else void load();
+  }
+
+  const parAuteur = new Map<string, Status[]>();
+  for (const s of list) { const arr = parAuteur.get(s.author_id) ?? []; arr.push(s); parAuteur.set(s.author_id, arr); }
+  const mine = list.filter(s => s.author_id === userId).length;
+
+  return (
+    <div className="card">
+      <b>Statuts</b> <small>disparaissent après 24 h</small>
+      {error && <p className="error" role="alert">{error}</p>}
+      {[...parAuteur.entries()].map(([aid, sts]) => (
+        <div key={aid} style={{ margin: '6px 0' }}>
+          <p style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '4px 0' }}>
+            <Avatar name={sts[0].profiles?.display_name ?? 'M'} url={sts[0].profiles?.avatar_url} size={28} />
+            <b>{sts[0].profiles?.display_name ?? 'Membre'}</b>{' '}
+            <button className="secondary" onClick={() => setOpen(open === aid ? null : aid)}>{open === aid ? 'Masquer' : `Voir (${sts.length})`}</button>
+            {aid === userId && <button className="secondary" onClick={() => void remove(sts[0].id)}>✕</button>}
+          </p>
+          {open === aid && sts.map(s => (
+            <p key={s.id} style={{ whiteSpace: 'pre-wrap', margin: '4px 0 4px 36px' }}>
+              {s.body} <small>jusqu'à {new Date(s.expires_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</small>
+              {aid === userId && sts.length > 1 && <button className="secondary" onClick={() => void remove(s.id)}>✕</button>}
+            </p>
+          ))}
+        </div>
+      ))}
+      {list.length === 0 && !error && <small>Aucun statut actif. Lance le tien !</small>}
+      {mine < MAX_ACTIFS ? (
+        <form onSubmit={e => void publish(e)}>
+          <input aria-label="Ton statut" placeholder="Ton statut du jour (24 h, 5 max)" maxLength={500} value={draft} onChange={e => setDraft(e.target.value)} />
+          <button disabled={!draft.trim()}>Publier le statut</button>
+        </form>
+      ) : <small>Tu as déjà {MAX_ACTIFS} statuts actifs : ils disparaîtront d'eux-mêmes après 24 h.</small>}
+    </div>
+  );
+}
+```
+
+
+===== FICHIER : src/components/Feed.tsx =====
+```tsx
+import { useCallback, useEffect, useState } from 'react';
+import { supabase } from '../lib/supabase';
+import { frError } from '../lib/errors';
+import { callFn } from '../lib/functions';
+import PostCard from './PostCard';
+import Statuses from './Statuses';
+import type { Post } from './PostCard';
+
+const PAGE = 20;
+
+export default function Feed({ userId, staff = false }: { userId: string; staff?: boolean }) {
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [more, setMore] = useState(true);
+
+  const load = useCallback(async (offset: number) => {
+    setLoading(true);
+    const { data, error: err } = await supabase.from('posts')
+      .select('id,body,created_at,author_id,category,pinned,profiles!posts_author_id_fkey(display_name,avatar_url)')
+      .is('deleted_at', null).is('network_id', null).order('pinned', { ascending: false }).order('created_at', { ascending: false }).range(offset, offset + PAGE - 1);
+    setLoading(false);
+    if (err) { setError(frError(err)); return; }
+    const rows = (data ?? []) as unknown as Post[];
+    setPosts(prev => (offset === 0 ? rows : [...prev, ...rows]));
+    setMore(rows.length === PAGE);
+  }, []);
+  useEffect(() => { void load(0); }, [load]);
+
+  async function remove(id: string) {
+    const msg = await callFn('delete-post', { post_id: id });
+    if (msg) setError(msg); else setPosts(p => p.filter(x => x.id !== id));
+  }
+
+  return (
+    <>
+      <section className="hero">
+        <small>VOTRE ESPACE ENTREPRENEURIAL</small>
+        <h1>Les bonnes connexions font avancer les projets.</h1>
+      </section>
+      <Statuses userId={userId} />
+      {error && <p className="error" role="alert">{error}</p>}
+      {posts.map(p => <PostCard key={p.id} post={p} userId={userId} canModerate={staff} onDelete={id => void remove(id)} />)}
+      {!loading && posts.length === 0 && !error && <p>Aucune publication pour le moment. Appuie sur ➕ Publier pour lancer la conversation.</p>}
+      {loading && <p>Chargement…</p>}
+      {more && !loading && posts.length > 0 && <button className="secondary" onClick={() => void load(posts.length)}>Voir plus</button>}
+    </>
+  );
+}
+```
+
+
+===== FICHIER : src/App.tsx =====
+```tsx
+import { useCallback, useEffect, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { supabase } from './lib/supabase';
+import { callFn } from './lib/functions';
+import { logoFull } from './logos';
+import AuthScreen from './components/AuthScreen';
+import Feed from './components/Feed';
+import Reseau from './components/Reseau';
+import Challenges from './components/Challenges';
+import Resources from './components/Resources';
+import Messages from './components/Messages';
+import Notifications from './components/Notifications';
+import Admin from './components/Admin';
+import ProfileForm from './components/ProfileForm';
+import PostComposer from './components/PostComposer';
+import Share from './components/Share';
+import InstallPrompt from './components/InstallPrompt';
+
+type Tab = 'home' | 'network' | 'publier' | 'challenges' | 'resources' | 'messages' | 'notifications' | 'profile' | 'admin';
+const TABS: [Tab, string, string][] = [['home', '🏠', 'Accueil'], ['network', '👥', 'Réseau'], ['publier', '➕', 'Publier'], ['challenges', '🎯', 'Défis'], ['resources', '📚', 'Ressources']];
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+  const [recovery, setRecovery] = useState(false);
+  const [tab, setTab] = useState<Tab>('home');
+  const [roles, setRoles] = useState<string[]>([]);
+  const [unread, setUnread] = useState(0);
+  const [resourceId, setResourceId] = useState<string | null>(null);
+  const [startOn, setStartOn] = useState<'provider' | null>(null);
+  const uid = session?.user.id;
+
+  useEffect(() => {
+    void supabase.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, s) => {
+      setSession(s);
+      if (event === 'PASSWORD_RECOVERY') setRecovery(true);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  const refreshUnread = useCallback(async () => {
+    if (!uid) return;
+    const { count } = await supabase.from('notifications').select('id', { count: 'exact', head: true }).eq('user_id', uid).is('read_at', null);
+    setUnread(count ?? 0);
+  }, [uid]);
+
+  useEffect(() => {
+    if (!uid) { setRoles([]); setUnread(0); return; }
+    void supabase.from('user_roles').select('role').eq('user_id', uid).then(({ data }) => setRoles((data ?? []).map(r => r.role as string)));
+    void refreshUnread();
+    const ch = supabase.channel(`notif-${uid}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, () => void refreshUnread())
+      .subscribe();
+    void supabase.rpc('komya_mark_delivered');
+    const inbox = supabase.channel(`inbox-${uid}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, payload => { if ((payload.new as { sender_id?: string }).sender_id !== uid) void supabase.rpc('komya_mark_delivered'); })
+      .subscribe();
+    return () => { void supabase.removeChannel(ch); void supabase.removeChannel(inbox); };
+  }, [uid, refreshUnread]);
+
+  const clearResource = useCallback(() => { setResourceId(null); setStartOn(null); }, []);
+  const openResource = useCallback((id: string) => { setResourceId(id); setTab('resources'); }, []);
+
+  async function deleteAccount() {
+    if (!window.confirm('Supprimer définitivement ton compte KOMYA ? Tes publications, commentaires et participations seront perdus. Cette action est irréversible.')) return;
+    if (!window.confirm('Dernière confirmation : tu ne pourras plus te connecter avec cet e-mail. Supprimer ?')) return;
+    const m = await callFn('delete-account', {});
+    if (m) { window.alert('Suppression impossible pour le moment : ' + m); return; }
+    await supabase.auth.signOut();
+  }
+
+  if (!ready) return <main className="auth"><p>Chargement…</p></main>;
+  if (!session || recovery || !uid) return <AuthScreen recovery={recovery} onDone={() => setRecovery(false)} />;
+
+  const staff = roles.length > 0;
+  return (
+    <>
+      <header>
+        <img src={logoFull} alt="KOMYA" className="logo" />
+        <nav>
+          <button className="secondary" aria-label="Messages" onClick={() => setTab('messages')}>💬</button>
+          <button className="secondary" aria-label="Notifications" onClick={() => setTab('notifications')}>🔔{unread > 0 ? ` ${unread}` : ''}</button>
+          {staff && <button className="secondary" aria-label="Administration" onClick={() => setTab('admin')}>⚙️</button>}
+          <button className="secondary" aria-label="Profil" onClick={() => setTab('profile')}>👤</button>
+        </nav>
+      </header>
+      <main className="main">
+        <InstallPrompt />
+        {tab === 'home' && <Feed userId={uid} staff={staff} />}
+        {tab === 'network' && <Reseau userId={uid} onOpenResource={openResource} />}
+        {tab === 'publier' && (
+          <>
+            <h2>Publier</h2>
+            <PostComposer userId={uid} networkId={null} onPosted={() => { setTab('home'); }} />
+            <p><small>Ta publication apparaîtra sur l'accueil. Pour publier dans un réseau, ouvre d'abord ce réseau.</small></p>
+          </>
+        )}
+        {tab === 'challenges' && <Challenges userId={uid} />}
+        {tab === 'resources' && <Resources userId={uid} initialResource={resourceId} startOn={startOn} onClearInitial={clearResource} />}
+        {tab === 'messages' && <Messages userId={uid} />}
+        {tab === 'notifications' && <Notifications userId={uid} onChange={() => void refreshUnread()} />}
+        {tab === 'admin' && staff && <Admin isAdmin={roles.includes('admin')} />}
+        {tab === 'profile' && (
+          <>
+            <ProfileForm userId={uid} />
+            <div className="card">
+              <b>🏪 Espace prestataire</b>
+              <p><small>Publie tes formations, outils ou services, et suis les accès, les avis et les signalements.</small></p>
+              <button onClick={() => { setStartOn('provider'); setTab('resources'); }}>Ouvrir mon espace prestataire</button>
+            </div>
+            <Share userId={uid} />
+            <button className="secondary" onClick={() => void supabase.auth.signOut()}>Se déconnecter</button>
+            <button className="secondary" onClick={() => void deleteAccount()}>Supprimer mon compte</button>
+          </>
+        )}
+      </main>
+      <div className="tabbar">
+        {TABS.map(([k, icon, label]) => (
+          <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>
+            <span style={{ fontSize: 20, display: 'block' }}>{icon}</span>{label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+```
 
 
 ===== FICHIER : src/components/PostCard.tsx =====
@@ -110,60 +372,6 @@ export default function PostCard({ post, userId, onDelete, canModerate = false }
         </div>
       )}
     </article>
-  );
-}
-```
-
-
-===== FICHIER : src/components/Feed.tsx =====
-```tsx
-import { useCallback, useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
-import { frError } from '../lib/errors';
-import { callFn } from '../lib/functions';
-import PostCard from './PostCard';
-import PostComposer from './PostComposer';
-import type { Post } from './PostCard';
-
-const PAGE = 20;
-
-export default function Feed({ userId, staff = false }: { userId: string; staff?: boolean }) {
-  const [posts, setPosts] = useState<Post[]>([]);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [more, setMore] = useState(true);
-
-  const load = useCallback(async (offset: number) => {
-    setLoading(true);
-    const { data, error: err } = await supabase.from('posts')
-      .select('id,body,created_at,author_id,category,pinned,profiles!posts_author_id_fkey(display_name,avatar_url)')
-      .is('deleted_at', null).is('network_id', null).order('pinned', { ascending: false }).order('created_at', { ascending: false }).range(offset, offset + PAGE - 1);
-    setLoading(false);
-    if (err) { setError(frError(err)); return; }
-    const rows = (data ?? []) as unknown as Post[];
-    setPosts(prev => (offset === 0 ? rows : [...prev, ...rows]));
-    setMore(rows.length === PAGE);
-  }, []);
-  useEffect(() => { void load(0); }, [load]);
-
-  async function remove(id: string) {
-    const msg = await callFn('delete-post', { post_id: id });
-    if (msg) setError(msg); else setPosts(p => p.filter(x => x.id !== id));
-  }
-
-  return (
-    <>
-      <section className="hero">
-        <small>VOTRE ESPACE ENTREPRENEURIAL</small>
-        <h1>Les bonnes connexions font avancer les projets.</h1>
-      </section>
-      <PostComposer userId={userId} networkId={null} onPosted={() => void load(0)} />
-      {error && <p className="error" role="alert">{error}</p>}
-      {posts.map(p => <PostCard key={p.id} post={p} userId={userId} canModerate={staff} onDelete={id => void remove(id)} />)}
-      {!loading && posts.length === 0 && !error && <p>Aucune publication pour le moment. Lance la conversation : partage ton activité ou pose une question.</p>}
-      {loading && <p>Chargement…</p>}
-      {more && !loading && posts.length > 0 && <button className="secondary" onClick={() => void load(posts.length)}>Voir plus</button>}
-    </>
   );
 }
 ```
@@ -282,129 +490,6 @@ export default function NetworkView({ network, userId, myRole, onBack }: { netwo
 ```
 
 
-===== FICHIER : src/App.tsx =====
-```tsx
-import { useCallback, useEffect, useState } from 'react';
-import type { Session } from '@supabase/supabase-js';
-import { supabase } from './lib/supabase';
-import { callFn } from './lib/functions';
-import { logoFull } from './logos';
-import AuthScreen from './components/AuthScreen';
-import Feed from './components/Feed';
-import Reseau from './components/Reseau';
-import Challenges from './components/Challenges';
-import Resources from './components/Resources';
-import Messages from './components/Messages';
-import Notifications from './components/Notifications';
-import Admin from './components/Admin';
-import ProfileForm from './components/ProfileForm';
-import Share from './components/Share';
-import InstallPrompt from './components/InstallPrompt';
-
-type Tab = 'home' | 'network' | 'challenges' | 'resources' | 'messages' | 'notifications' | 'profile' | 'admin';
-const TABS: [Tab, string, string][] = [['home', '🏠', 'Accueil'], ['network', '👥', 'Réseau'], ['challenges', '🎯', 'Défis'], ['resources', '📚', 'Ressources'], ['messages', '💬', 'Message']];
-
-export default function App() {
-  const [session, setSession] = useState<Session | null>(null);
-  const [ready, setReady] = useState(false);
-  const [recovery, setRecovery] = useState(false);
-  const [tab, setTab] = useState<Tab>('home');
-  const [roles, setRoles] = useState<string[]>([]);
-  const [unread, setUnread] = useState(0);
-  const [resourceId, setResourceId] = useState<string | null>(null);
-  const [startOn, setStartOn] = useState<'provider' | null>(null);
-  const uid = session?.user.id;
-
-  useEffect(() => {
-    void supabase.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, s) => {
-      setSession(s);
-      if (event === 'PASSWORD_RECOVERY') setRecovery(true);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
-
-  const refreshUnread = useCallback(async () => {
-    if (!uid) return;
-    const { count } = await supabase.from('notifications').select('id', { count: 'exact', head: true }).eq('user_id', uid).is('read_at', null);
-    setUnread(count ?? 0);
-  }, [uid]);
-
-  useEffect(() => {
-    if (!uid) { setRoles([]); setUnread(0); return; }
-    void supabase.from('user_roles').select('role').eq('user_id', uid).then(({ data }) => setRoles((data ?? []).map(r => r.role as string)));
-    void refreshUnread();
-    const ch = supabase.channel(`notif-${uid}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, () => void refreshUnread())
-      .subscribe();
-    void supabase.rpc('komya_mark_delivered');
-    const inbox = supabase.channel(`inbox-${uid}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, payload => { if ((payload.new as { sender_id?: string }).sender_id !== uid) void supabase.rpc('komya_mark_delivered'); })
-      .subscribe();
-    return () => { void supabase.removeChannel(ch); void supabase.removeChannel(inbox); };
-  }, [uid, refreshUnread]);
-
-  const clearResource = useCallback(() => { setResourceId(null); setStartOn(null); }, []);
-  const openResource = useCallback((id: string) => { setResourceId(id); setTab('resources'); }, []);
-
-  async function deleteAccount() {
-    if (!window.confirm('Supprimer définitivement ton compte KOMYA ? Tes publications, commentaires et participations seront perdus. Cette action est irréversible.')) return;
-    if (!window.confirm('Dernière confirmation : tu ne pourras plus te connecter avec cet e-mail. Supprimer ?')) return;
-    const m = await callFn('delete-account', {});
-    if (m) { window.alert('Suppression impossible pour le moment : ' + m); return; }
-    await supabase.auth.signOut();
-  }
-
-  if (!ready) return <main className="auth"><p>Chargement…</p></main>;
-  if (!session || recovery || !uid) return <AuthScreen recovery={recovery} onDone={() => setRecovery(false)} />;
-
-  const staff = roles.length > 0;
-  return (
-    <>
-      <header>
-        <img src={logoFull} alt="KOMYA" className="logo" />
-        <nav>
-          <button className="secondary" aria-label="Notifications" onClick={() => setTab('notifications')}>🔔{unread > 0 ? ` ${unread}` : ''}</button>
-          {staff && <button className="secondary" aria-label="Administration" onClick={() => setTab('admin')}>⚙️</button>}
-          <button className="secondary" aria-label="Profil" onClick={() => setTab('profile')}>👤</button>
-        </nav>
-      </header>
-      <main className="main">
-        <InstallPrompt />
-        {tab === 'home' && <Feed userId={uid} staff={staff} />}
-        {tab === 'network' && <Reseau userId={uid} onOpenResource={openResource} />}
-        {tab === 'challenges' && <Challenges userId={uid} />}
-        {tab === 'resources' && <Resources userId={uid} initialResource={resourceId} startOn={startOn} onClearInitial={clearResource} />}
-        {tab === 'messages' && <Messages userId={uid} />}
-        {tab === 'notifications' && <Notifications userId={uid} onChange={() => void refreshUnread()} />}
-        {tab === 'admin' && staff && <Admin isAdmin={roles.includes('admin')} />}
-        {tab === 'profile' && (
-          <>
-            <ProfileForm userId={uid} />
-            <div className="card">
-              <b>🏪 Espace prestataire</b>
-              <p><small>Publie tes formations, outils ou services, et suis les accès, les avis et les signalements.</small></p>
-              <button onClick={() => { setStartOn('provider'); setTab('resources'); }}>Ouvrir mon espace prestataire</button>
-            </div>
-            <Share userId={uid} />
-            <button className="secondary" onClick={() => void supabase.auth.signOut()}>Se déconnecter</button>
-            <button className="secondary" onClick={() => void deleteAccount()}>Supprimer mon compte</button>
-          </>
-        )}
-      </main>
-      <div className="tabbar">
-        {TABS.map(([k, icon, label]) => (
-          <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>
-            <span style={{ fontSize: 20, display: 'block' }}>{icon}</span>{label}
-          </button>
-        ))}
-      </div>
-    </>
-  );
-}
-```
-
-
 ===== FICHIER : supabase/migrations/0007_komya_social_admin.sql =====
 ```sql
 -- 0007 : épinglage des publications, suppression de réseau
@@ -461,10 +546,57 @@ end $$;
 ```
 
 
+===== FICHIER : supabase/migrations/0008_komya_statuses.sql =====
+```sql
+-- 0008 : statuts éphémères (24 h, 5 actifs maximum par membre)
+create table if not exists public.statuses(
+  id uuid primary key default gen_random_uuid(),
+  author_id uuid not null references public.profiles(id) on delete cascade,
+  body text not null check(char_length(body) between 1 and 500),
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+alter table public.statuses enable row level security;
+
+drop policy if exists komya_statuses_read on public.statuses;
+create policy komya_statuses_read on public.statuses for select to authenticated using(expires_at > now());
+
+drop policy if exists komya_statuses_insert on public.statuses;
+create policy komya_statuses_insert on public.statuses for insert to authenticated with check(
+  author_id = auth.uid()
+  and expires_at > now()
+  and (select count(*) from public.statuses s where s.author_id = auth.uid() and s.expires_at > now()) < 5
+);
+
+drop policy if exists komya_statuses_delete on public.statuses;
+create policy komya_statuses_delete on public.statuses for delete to authenticated using(author_id = auth.uid());
+
+create index if not exists komya_statuses_expires_idx on public.statuses(expires_at);
+```
+
+
+===== FICHIER : supabase/migrations/0009_komya_cleanup_resources.sql =====
+```sql
+-- 0009 : nettoyage du catalogue — ne garder que Trakki et SikaBoss
+-- Exécuter dans le SQL Editor de Supabase.
+do $$ begin
+  delete from public.resource_reviews where resource_id in (
+    select id from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%');
+exception when undefined_table then null; end $$;
+do $$ begin
+  delete from public.resource_access where resource_id in (
+    select id from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%');
+exception when undefined_table then null; end $$;
+do $$ begin
+  delete from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%';
+end $$;
+```
+
+
 ===== FICHIER : supabase/functions/delete-account/index.ts =====
 ```ts
 // Edge Function : supprime définitivement le compte de l'appelant (auth + données en cascade).
-// À créer dans le tableau de bord Supabase : Edge Functions > Create > nom = delete-account
+// Déjà déployée par l'administrateur. Nom : delete-account
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const CORS = {
