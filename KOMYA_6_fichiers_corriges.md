@@ -1,83 +1,130 @@
----
-name: komya-corrections-v12
-title: "KOMYA v1.2 : onglet Publier, statuts 24h, v1.1 conservée"
-type: text/markdown
----
-
-Vague v1.2 (onglet Publier central, statuts 24 h max 5, suppression de 7 ressources) + reprise de toute la v1.1. Fichiers complets.
-
-
-===== FICHIER : src/components/Statuses.tsx =====
+===== FICHIER : src/components/Lives.tsx =====
 ```tsx
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { supabase } from '../lib/supabase';
 import { frError } from '../lib/errors';
-import Avatar from './Avatar';
 
-type Status = { id: string; body: string; created_at: string; expires_at: string; author_id: string; profiles: { display_name: string; avatar_url?: string | null } | null };
-const MAX_ACTIFS = 5;
+type Live = { id: string; title: string; description: string; status: string; host_id: string; created_at: string; profiles: { display_name: string } | null };
+type Msg = { id: string; body: string; created_at: string; author_id: string; profiles: { display_name: string } | null };
 
-export default function Statuses({ userId }: { userId: string }) {
-  const [list, setList] = useState<Status[]>([]);
+export default function Lives({ userId }: { userId: string }) {
+  const [lives, setLives] = useState<Live[]>([]);
+  const [actif, setActif] = useState<Live | null>(null);
+  const [msgs, setMsgs] = useState<Msg[]>([]);
   const [draft, setDraft] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
+  const [titre, setTitre] = useState('');
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    const { data, error: err } = await supabase.from('statuses')
-      .select('id,body,created_at,expires_at,author_id,profiles(display_name,avatar_url)')
-      .gt('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: false }).limit(60);
-    if (err) { setError(frError(err)); return; }
-    setList((data ?? []) as unknown as Status[]);
+    const { data, error: err } = await supabase.from('lives')
+      .select('id,title,description,status,host_id,created_at,profiles(display_name)')
+      .order('status').order('created_at', { ascending: false }).limit(30);
+    if (err) setError(frError(err)); else setLives((data ?? []) as unknown as Live[]);
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  async function publish(e: FormEvent) {
+  useEffect(() => {
+    if (!actif) return;
+    setMsgs([]); setError('');
+    void supabase.from('live_messages').select('id,body,created_at,author_id,profiles(display_name)')
+      .eq('live_id', actif.id).order('created_at', { ascending: false }).limit(100)
+      .then(({ data, error: err }) => { if (!err) setMsgs(((data ?? []) as unknown as Msg[]).reverse()); });
+    const ch = supabase.channel(`live-${actif.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'live_messages', filter: `live_id=eq.${actif.id}` }, payload => {
+        setMsgs(m => [...m, payload.new as unknown as Msg]);
+      })
+      .subscribe();
+    return () => { void supabase.removeChannel(ch); };
+  }, [actif]);
+
+  async function ouvrir() {
+    setError(''); setTitre('');
+    const { data, error: err } = await supabase.from('lives')
+      .insert({ host_id: userId, title: titre.trim() })
+      .select('id,title,description,status,host_id,created_at,profiles(display_name)').single();
+    if (err || !data) setError(frError(err)); else { setTitre(''); setActif(data as unknown as Live); void load(); }
+  }
+  async function envoyer(e: FormEvent) {
     e.preventDefault(); setError('');
-    const { error: err } = await supabase.from('statuses').insert({
-      author_id: userId, body: draft.trim(), expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-    });
-    if (err) setError(frError(err)); else { setDraft(''); void load(); }
+    const { error: err } = await supabase.from('live_messages').insert({ live_id: actif!.id, author_id: userId, body: draft.trim() });
+    if (err) setError(frError(err)); else setDraft('');
   }
-  async function remove(id: string) {
-    const { error: err } = await supabase.from('statuses').delete().eq('id', id);
-    if (err) setError(frError(err)); else void load();
+  async function terminer() {
+    const { error: err } = await supabase.from('lives').update({ status: 'ended', ended_at: new Date().toISOString() }).eq('id', actif!.id);
+    if (err) setError(frError(err)); else { setActif(null); void load(); }
   }
 
-  const parAuteur = new Map<string, Status[]>();
-  for (const s of list) { const arr = parAuteur.get(s.author_id) ?? []; arr.push(s); parAuteur.set(s.author_id, arr); }
-  const mine = list.filter(s => s.author_id === userId).length;
-
+  if (actif) {
+    const hote = actif.host_id === userId;
+    return (
+      <div className="card">
+        <p><small className="cat">🔴 EN DIRECT</small></p>
+        <b>{actif.title}</b> <small>animé par {actif.profiles?.display_name ?? 'un membre'}</small>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div style={{ maxHeight: 300, overflowY: 'auto', margin: '8px 0' }}>
+          {msgs.map(m => <p key={m.id}><b>{m.profiles?.display_name ?? 'Membre'}</b> : {m.body}</p>)}
+          {msgs.length === 0 && <small>Le salon est ouvert : envoie le premier message, tout le monde le voit instantanément.</small>}
+        </div>
+        <form onSubmit={e => void envoyer(e)}>
+          <input aria-label="Message" placeholder="Ton message…" maxLength={1000} value={draft} onChange={e => setDraft(e.target.value)} />
+          <button disabled={!draft.trim()}>Envoyer</button>
+        </form>
+        {hote && <button className="secondary" onClick={() => void terminer()}>Terminer le direct</button>}
+        {!hote && <button className="secondary" onClick={() => setActif(null)}>Quitter</button>}
+      </div>
+    );
+  }
+  const enDirect = lives.filter(l => l.status === 'live');
   return (
     <div className="card">
-      <b>Statuts</b> <small>disparaissent après 24 h</small>
+      <b>🔴 Directs</b>
+      <p><small>Sessions en direct : pose tes questions et reçois des réponses en temps réel. Ça marche même avec une connexion faible.</small></p>
       {error && <p className="error" role="alert">{error}</p>}
-      {[...parAuteur.entries()].map(([aid, sts]) => (
-        <div key={aid} style={{ margin: '6px 0' }}>
-          <p style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '4px 0' }}>
-            <Avatar name={sts[0].profiles?.display_name ?? 'M'} url={sts[0].profiles?.avatar_url} size={28} />
-            <b>{sts[0].profiles?.display_name ?? 'Membre'}</b>{' '}
-            <button className="secondary" onClick={() => setOpen(open === aid ? null : aid)}>{open === aid ? 'Masquer' : `Voir (${sts.length})`}</button>
-            {aid === userId && <button className="secondary" onClick={() => void remove(sts[0].id)}>✕</button>}
-          </p>
-          {open === aid && sts.map(s => (
-            <p key={s.id} style={{ whiteSpace: 'pre-wrap', margin: '4px 0 4px 36px' }}>
-              {s.body} <small>jusqu'à {new Date(s.expires_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</small>
-              {aid === userId && sts.length > 1 && <button className="secondary" onClick={() => void remove(s.id)}>✕</button>}
-            </p>
-          ))}
-        </div>
+      {enDirect.map(l => (
+        <p key={l.id}><b>{l.title}</b> <small>par {l.profiles?.display_name ?? 'un membre'}</small> <button onClick={() => setActif(l)}>Rejoindre</button></p>
       ))}
-      {list.length === 0 && !error && <small>Aucun statut actif. Lance le tien !</small>}
-      {mine < MAX_ACTIFS ? (
-        <form onSubmit={e => void publish(e)}>
-          <input aria-label="Ton statut" placeholder="Ton statut du jour (24 h, 5 max)" maxLength={500} value={draft} onChange={e => setDraft(e.target.value)} />
-          <button disabled={!draft.trim()}>Publier le statut</button>
-        </form>
-      ) : <small>Tu as déjà {MAX_ACTIFS} statuts actifs : ils disparaîtront d'eux-mêmes après 24 h.</small>}
+      {enDirect.length === 0 && <small>Aucun direct en cours pour le moment.</small>}
+      <details>
+        <summary><small>Lancer un direct</small></summary>
+        <input aria-label="Titre du direct" placeholder="Titre du direct (ex : Bien fixer ses prix)" minLength={3} maxLength={120} value={titre} onChange={e => setTitre(e.target.value)} />
+        <button disabled={titre.trim().length < 3} onClick={() => void ouvrir()}>Ouvrir mon direct</button>
+      </details>
     </div>
+  );
+}
+```
+
+
+===== FICHIER : src/components/Legal.tsx =====
+```tsx
+export default function Legal() {
+  return (
+    <>
+      <button className="secondary" onClick={() => history.back()}>← Retour</button>
+      <h2>Politique de confidentialité</h2>
+      <div className="card">
+        <p><small>Dernière mise à jour : décembre 2026</small></p>
+        <p><b>1. Qui est responsable ?</b><br />KOMYA est une plateforme communautaire pour entrepreneurs africains, opérée par OCAN Consulting, fondateur et opérateur initial. Contact : ocanconsultingrcap@gmail.com</p>
+        <p><b>2. Données collectées</b><br />À l'inscription : ton nom, ton adresse e-mail, et les informations de profil que tu choisis de compléter (pays, ville, secteur, entreprise, présentation, photo). Les contenus que tu publies (publications, commentaires, réactions, statuts, messages, avis) sont également stockés.</p>
+        <p><b>3. Utilisation des données</b><br />Tes données servent uniquement au fonctionnement de la communauté : afficher ton profil, tes contributions, t'envoyer des notifications internes, et modérer les contenus. Nous ne vendons pas tes données et nous ne les revendons à aucun tiers.</p>
+        <p><b>4. Visibilité de tes contenus</b><br />Tes publications sur l'accueil et dans les réseaux publics sont visibles par tous les membres connectés. Les contenus des réseaux privés ne sont visibles que par leurs membres. Tes messages privés ne sont visibles que par leurs destinataires.</p>
+        <p><b>5. Hébergement</b><br />Les données sont hébergées par Supabase (base de données et authentification) et Netlify (application). Elles peuvent être stockées en dehors de ton pays.</p>
+        <p><b>6. Tes droits</b><br />Tu peux consulter et modifier tes informations à tout moment depuis ton profil, exporter tes contenus, ou supprimer définitivement ton compte (bouton « Supprimer mon compte » dans ton profil). La suppression entraîne la perte de tes contenus et est irréversible.</p>
+        <p><b>7. Cookies et stockage local</b><br />L'application utilise le stockage local de ton navigateur pour ta session et son fonctionnement hors ligne. Aucun cookie publicitaire.</p>
+        <p><b>8. Mineurs</b><br />KOMYA s'adresse aux entrepreneurs et professionnels. L'usage par des mineurs n'est pas prévu.</p>
+      </div>
+      <h2>Conditions générales d'utilisation</h2>
+      <div className="card">
+        <p><b>1. Objet</b><br />KOMYA permet aux entrepreneurs d'apprendre, d'échanger, de relever des défis et de progresser ensemble. L'accès est gratuit dans la version actuelle.</p>
+        <p><b>2. Ton engagement de membre</b><br />En utilisant KOMYA, tu t'engages à : publier des contenus véridiques et respectueux ; ne pas harceler, insulter ou discriminer ; ne pas publier de contenus illégaux, trompeurs, haineux ou obscènes ; ne pas usurper l'identité d'autrui ; ne pas faire de spam ni de publicité massive ; respecter la confidentialité des réseaux privés.</p>
+        <p><b>3. Ressources et prestataires</b><br />Les ressources et services publiés par les membres sont sous leur responsabilité. KOMYA ne garantit ni leur qualité ni leur conformité. Les avis ne sont publiés que par des membres ayant réellement accédé à une ressource.</p>
+        <p><b>4. Modération</b><br />L'équipe KOMYA peut modérer, suspendre ou supprimer tout contenu contrevenant aux présentes règles, et suspendre un compte en cas de violation répétée. Tu peux signaler tout contenu via le bouton de signalement.</p>
+        <p><b>5. Limitation de responsabilité</b><br />KOMYA fournit un espace d'échange. Les conseils et expériences partagés par les membres n'engagent ni KOMYA ni OCAN Consulting. Chaque entrepreneur reste seul responsable de ses décisions d'affaires.</p>
+        <p><b>6. Évolution des conditions</b><br />Ces conditions peuvent évoluer. Les modifications importantes seront annoncées dans l'application. Poursuivre l'usage vaut acceptation.</p>
+        <p><b>7. Droit applicable</b><br />Les présentes conditions sont régies par le droit applicable au siège de l'opérateur. Tout litige sera traité en priorité par voie amiable.</p>
+      </div>
+    </>
   );
 }
 ```
@@ -90,7 +137,7 @@ import { supabase } from '../lib/supabase';
 import { frError } from '../lib/errors';
 import { callFn } from '../lib/functions';
 import PostCard from './PostCard';
-import Statuses from './Statuses';
+import Lives from './Lives';
 import type { Post } from './PostCard';
 
 const PAGE = 20;
@@ -125,7 +172,7 @@ export default function Feed({ userId, staff = false }: { userId: string; staff?
         <small>VOTRE ESPACE ENTREPRENEURIAL</small>
         <h1>Les bonnes connexions font avancer les projets.</h1>
       </section>
-      <Statuses userId={userId} />
+      <Lives userId={userId} />
       {error && <p className="error" role="alert">{error}</p>}
       {posts.map(p => <PostCard key={p.id} post={p} userId={userId} canModerate={staff} onDelete={id => void remove(id)} />)}
       {!loading && posts.length === 0 && !error && <p>Aucune publication pour le moment. Appuie sur ➕ Publier pour lancer la conversation.</p>}
@@ -154,10 +201,11 @@ import Notifications from './components/Notifications';
 import Admin from './components/Admin';
 import ProfileForm from './components/ProfileForm';
 import PostComposer from './components/PostComposer';
+import Legal from './components/Legal';
 import Share from './components/Share';
 import InstallPrompt from './components/InstallPrompt';
 
-type Tab = 'home' | 'network' | 'publier' | 'challenges' | 'resources' | 'messages' | 'notifications' | 'profile' | 'admin';
+type Tab = 'home' | 'network' | 'publier' | 'challenges' | 'resources' | 'messages' | 'notifications' | 'profile' | 'legal' | 'admin';
 const TABS: [Tab, string, string][] = [['home', '🏠', 'Accueil'], ['network', '👥', 'Réseau'], ['publier', '➕', 'Publier'], ['challenges', '🎯', 'Défis'], ['resources', '📚', 'Ressources']];
 
 export default function App() {
@@ -242,6 +290,7 @@ export default function App() {
         {tab === 'messages' && <Messages userId={uid} />}
         {tab === 'notifications' && <Notifications userId={uid} onChange={() => void refreshUnread()} />}
         {tab === 'admin' && staff && <Admin isAdmin={roles.includes('admin')} />}
+        {tab === 'legal' && <Legal />}
         {tab === 'profile' && (
           <>
             <ProfileForm userId={uid} />
@@ -251,6 +300,7 @@ export default function App() {
               <button onClick={() => { setStartOn('provider'); setTab('resources'); }}>Ouvrir mon espace prestataire</button>
             </div>
             <Share userId={uid} />
+            <button className="secondary" onClick={() => setTab('legal')}>Confidentialité et conditions d'utilisation</button>
             <button className="secondary" onClick={() => void supabase.auth.signOut()}>Se déconnecter</button>
             <button className="secondary" onClick={() => void deleteAccount()}>Supprimer mon compte</button>
           </>
@@ -548,7 +598,7 @@ end $$;
 
 ===== FICHIER : supabase/migrations/0008_komya_statuses.sql =====
 ```sql
--- 0008 : statuts éphémères (24 h, 5 actifs maximum par membre)
+-- 0008 : statuts éphémères (24 h, 5 actifs maximum par membre) — table conservée, interface retirée en v1.3
 create table if not exists public.statuses(
   id uuid primary key default gen_random_uuid(),
   author_id uuid not null references public.profiles(id) on delete cascade,
@@ -578,7 +628,6 @@ create index if not exists komya_statuses_expires_idx on public.statuses(expires
 ===== FICHIER : supabase/migrations/0009_komya_cleanup_resources.sql =====
 ```sql
 -- 0009 : nettoyage du catalogue — ne garder que Trakki et SikaBoss
--- Exécuter dans le SQL Editor de Supabase.
 do $$ begin
   delete from public.resource_reviews where resource_id in (
     select id from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%');
@@ -589,6 +638,56 @@ do $$ begin
 exception when undefined_table then null; end $$;
 do $$ begin
   delete from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%';
+end $$;
+```
+
+
+===== FICHIER : supabase/migrations/0010_komya_lives.sql =====
+```sql
+-- 0010 : Directs KOMYA (salons en temps réel, sans vidéo — adapté aux connexions faibles)
+create table if not exists public.lives(
+  id uuid primary key default gen_random_uuid(),
+  host_id uuid not null references public.profiles(id) on delete cascade,
+  title text not null check(char_length(title) between 3 and 120),
+  description text not null default '',
+  status text not null default 'live' check(status in ('live','ended')),
+  created_at timestamptz not null default now(),
+  ended_at timestamptz
+);
+create table if not exists public.live_messages(
+  id uuid primary key default gen_random_uuid(),
+  live_id uuid not null references public.lives(id) on delete cascade,
+  author_id uuid not null references public.profiles(id) on delete cascade,
+  body text not null check(char_length(body) between 1 and 1000),
+  created_at timestamptz not null default now()
+);
+alter table public.lives enable row level security;
+alter table public.live_messages enable row level security;
+
+drop policy if exists komya_lives_read on public.lives;
+create policy komya_lives_read on public.lives for select to authenticated using(true);
+drop policy if exists komya_lives_insert on public.lives;
+create policy komya_lives_insert on public.lives for insert to authenticated with check(host_id = auth.uid());
+drop policy if exists komya_lives_update on public.lives;
+create policy komya_lives_update on public.lives for update to authenticated using(host_id = auth.uid()) with check(host_id = auth.uid());
+drop policy if exists komya_lives_delete on public.lives;
+create policy komya_lives_delete on public.lives for delete to authenticated using(host_id = auth.uid() or public.komya_is_staff());
+
+drop policy if exists komya_live_messages_read on public.live_messages;
+create policy komya_live_messages_read on public.live_messages for select to authenticated using(true);
+drop policy if exists komya_live_messages_insert on public.live_messages;
+create policy komya_live_messages_insert on public.live_messages for insert to authenticated with check(
+  author_id = auth.uid() and exists(select 1 from public.lives l where l.id = live_id and l.status = 'live')
+);
+
+create index if not exists komya_live_messages_live_idx on public.live_messages(live_id, created_at);
+create index if not exists komya_lives_status_idx on public.lives(status, created_at desc);
+
+-- Temps réel : autoriser la diffusion des messages de direct
+do $$ begin
+  alter publication supabase_realtime add table public.live_messages;
+exception when duplicate_object then null;
+  when undefined_object then null;
 end $$;
 ```
 
