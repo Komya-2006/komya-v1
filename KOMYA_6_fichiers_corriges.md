@@ -1,605 +1,3 @@
-===== FICHIER : src/components/Lives.tsx =====
-```tsx
-import { useCallback, useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
-import { supabase } from '../lib/supabase';
-import { frError } from '../lib/errors';
-
-type Live = { id: string; title: string; description: string; status: string; host_id: string; created_at: string; profiles: { display_name: string } | null };
-type Msg = { id: string; body: string; created_at: string; author_id: string; profiles: { display_name: string } | null };
-
-export default function Lives({ userId }: { userId: string }) {
-  const [lives, setLives] = useState<Live[]>([]);
-  const [actif, setActif] = useState<Live | null>(null);
-  const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [draft, setDraft] = useState('');
-  const [titre, setTitre] = useState('');
-  const [error, setError] = useState('');
-
-  const load = useCallback(async () => {
-    const { data, error: err } = await supabase.from('lives')
-      .select('id,title,description,status,host_id,created_at,profiles(display_name)')
-      .order('status').order('created_at', { ascending: false }).limit(30);
-    if (err) setError(frError(err)); else setLives((data ?? []) as unknown as Live[]);
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-
-  useEffect(() => {
-    if (!actif) return;
-    setMsgs([]); setError('');
-    void supabase.from('live_messages').select('id,body,created_at,author_id,profiles(display_name)')
-      .eq('live_id', actif.id).order('created_at', { ascending: false }).limit(100)
-      .then(({ data, error: err }) => { if (!err) setMsgs(((data ?? []) as unknown as Msg[]).reverse()); });
-    const ch = supabase.channel(`live-${actif.id}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'live_messages', filter: `live_id=eq.${actif.id}` }, payload => {
-        setMsgs(m => [...m, payload.new as unknown as Msg]);
-      })
-      .subscribe();
-    return () => { void supabase.removeChannel(ch); };
-  }, [actif]);
-
-  async function ouvrir() {
-    setError(''); setTitre('');
-    const { data, error: err } = await supabase.from('lives')
-      .insert({ host_id: userId, title: titre.trim() })
-      .select('id,title,description,status,host_id,created_at,profiles(display_name)').single();
-    if (err || !data) setError(frError(err)); else { setTitre(''); setActif(data as unknown as Live); void load(); }
-  }
-  async function envoyer(e: FormEvent) {
-    e.preventDefault(); setError('');
-    const { error: err } = await supabase.from('live_messages').insert({ live_id: actif!.id, author_id: userId, body: draft.trim() });
-    if (err) setError(frError(err)); else setDraft('');
-  }
-  async function terminer() {
-    const { error: err } = await supabase.from('lives').update({ status: 'ended', ended_at: new Date().toISOString() }).eq('id', actif!.id);
-    if (err) setError(frError(err)); else { setActif(null); void load(); }
-  }
-
-  if (actif) {
-    const hote = actif.host_id === userId;
-    return (
-      <div className="card">
-        <p><small className="cat">🔴 EN DIRECT</small></p>
-        <b>{actif.title}</b> <small>animé par {actif.profiles?.display_name ?? 'un membre'}</small>
-        {error && <p className="error" role="alert">{error}</p>}
-        <div style={{ maxHeight: 300, overflowY: 'auto', margin: '8px 0' }}>
-          {msgs.map(m => <p key={m.id}><b>{m.profiles?.display_name ?? 'Membre'}</b> : {m.body}</p>)}
-          {msgs.length === 0 && <small>Le salon est ouvert : envoie le premier message, tout le monde le voit instantanément.</small>}
-        </div>
-        <form onSubmit={e => void envoyer(e)}>
-          <input aria-label="Message" placeholder="Ton message…" maxLength={1000} value={draft} onChange={e => setDraft(e.target.value)} />
-          <button disabled={!draft.trim()}>Envoyer</button>
-        </form>
-        {hote && <button className="secondary" onClick={() => void terminer()}>Terminer le direct</button>}
-        {!hote && <button className="secondary" onClick={() => setActif(null)}>Quitter</button>}
-      </div>
-    );
-  }
-  const enDirect = lives.filter(l => l.status === 'live');
-  return (
-    <div className="card">
-      <b>🔴 Directs</b>
-      <p><small>Sessions en direct : pose tes questions et reçois des réponses en temps réel. Ça marche même avec une connexion faible.</small></p>
-      {error && <p className="error" role="alert">{error}</p>}
-      {enDirect.map(l => (
-        <p key={l.id}><b>{l.title}</b> <small>par {l.profiles?.display_name ?? 'un membre'}</small> <button onClick={() => setActif(l)}>Rejoindre</button></p>
-      ))}
-      {enDirect.length === 0 && <small>Aucun direct en cours pour le moment.</small>}
-      <details>
-        <summary><small>Lancer un direct</small></summary>
-        <input aria-label="Titre du direct" placeholder="Titre du direct (ex : Bien fixer ses prix)" minLength={3} maxLength={120} value={titre} onChange={e => setTitre(e.target.value)} />
-        <button disabled={titre.trim().length < 3} onClick={() => void ouvrir()}>Ouvrir mon direct</button>
-      </details>
-    </div>
-  );
-}
-```
-
-
-===== FICHIER : src/components/Legal.tsx =====
-```tsx
-export default function Legal() {
-  return (
-    <>
-      <button className="secondary" onClick={() => history.back()}>← Retour</button>
-      <h2>Politique de confidentialité</h2>
-      <div className="card">
-        <p><small>Dernière mise à jour : décembre 2026</small></p>
-        <p><b>1. Qui est responsable ?</b><br />KOMYA est une plateforme communautaire pour entrepreneurs africains, opérée par OCAN Consulting, fondateur et opérateur initial. Contact : ocanconsultingrcap@gmail.com</p>
-        <p><b>2. Données collectées</b><br />À l'inscription : ton nom, ton adresse e-mail, et les informations de profil que tu choisis de compléter (pays, ville, secteur, entreprise, présentation, photo). Les contenus que tu publies (publications, commentaires, réactions, statuts, messages, avis) sont également stockés.</p>
-        <p><b>3. Utilisation des données</b><br />Tes données servent uniquement au fonctionnement de la communauté : afficher ton profil, tes contributions, t'envoyer des notifications internes, et modérer les contenus. Nous ne vendons pas tes données et nous ne les revendons à aucun tiers.</p>
-        <p><b>4. Visibilité de tes contenus</b><br />Tes publications sur l'accueil et dans les réseaux publics sont visibles par tous les membres connectés. Les contenus des réseaux privés ne sont visibles que par leurs membres. Tes messages privés ne sont visibles que par leurs destinataires.</p>
-        <p><b>5. Hébergement</b><br />Les données sont hébergées par Supabase (base de données et authentification) et Netlify (application). Elles peuvent être stockées en dehors de ton pays.</p>
-        <p><b>6. Tes droits</b><br />Tu peux consulter et modifier tes informations à tout moment depuis ton profil, exporter tes contenus, ou supprimer définitivement ton compte (bouton « Supprimer mon compte » dans ton profil). La suppression entraîne la perte de tes contenus et est irréversible.</p>
-        <p><b>7. Cookies et stockage local</b><br />L'application utilise le stockage local de ton navigateur pour ta session et son fonctionnement hors ligne. Aucun cookie publicitaire.</p>
-        <p><b>8. Mineurs</b><br />KOMYA s'adresse aux entrepreneurs et professionnels. L'usage par des mineurs n'est pas prévu.</p>
-      </div>
-      <h2>Conditions générales d'utilisation</h2>
-      <div className="card">
-        <p><b>1. Objet</b><br />KOMYA permet aux entrepreneurs d'apprendre, d'échanger, de relever des défis et de progresser ensemble. L'accès est gratuit dans la version actuelle.</p>
-        <p><b>2. Ton engagement de membre</b><br />En utilisant KOMYA, tu t'engages à : publier des contenus véridiques et respectueux ; ne pas harceler, insulter ou discriminer ; ne pas publier de contenus illégaux, trompeurs, haineux ou obscènes ; ne pas usurper l'identité d'autrui ; ne pas faire de spam ni de publicité massive ; respecter la confidentialité des réseaux privés.</p>
-        <p><b>3. Ressources et prestataires</b><br />Les ressources et services publiés par les membres sont sous leur responsabilité. KOMYA ne garantit ni leur qualité ni leur conformité. Les avis ne sont publiés que par des membres ayant réellement accédé à une ressource.</p>
-        <p><b>4. Modération</b><br />L'équipe KOMYA peut modérer, suspendre ou supprimer tout contenu contrevenant aux présentes règles, et suspendre un compte en cas de violation répétée. Tu peux signaler tout contenu via le bouton de signalement.</p>
-        <p><b>5. Limitation de responsabilité</b><br />KOMYA fournit un espace d'échange. Les conseils et expériences partagés par les membres n'engagent ni KOMYA ni OCAN Consulting. Chaque entrepreneur reste seul responsable de ses décisions d'affaires.</p>
-        <p><b>6. Évolution des conditions</b><br />Ces conditions peuvent évoluer. Les modifications importantes seront annoncées dans l'application. Poursuivre l'usage vaut acceptation.</p>
-        <p><b>7. Droit applicable</b><br />Les présentes conditions sont régies par le droit applicable au siège de l'opérateur. Tout litige sera traité en priorité par voie amiable.</p>
-      </div>
-    </>
-  );
-}
-```
-
-
-===== FICHIER : src/components/Feed.tsx =====
-```tsx
-import { useCallback, useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
-import { frError } from '../lib/errors';
-import { callFn } from '../lib/functions';
-import PostCard from './PostCard';
-import Lives from './Lives';
-import type { Post } from './PostCard';
-
-const PAGE = 20;
-
-export default function Feed({ userId, staff = false }: { userId: string; staff?: boolean }) {
-  const [posts, setPosts] = useState<Post[]>([]);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [more, setMore] = useState(true);
-
-  const load = useCallback(async (offset: number) => {
-    setLoading(true);
-    const { data, error: err } = await supabase.from('posts')
-      .select('id,body,created_at,author_id,category,pinned,profiles!posts_author_id_fkey(display_name,avatar_url)')
-      .is('deleted_at', null).is('network_id', null).order('pinned', { ascending: false }).order('created_at', { ascending: false }).range(offset, offset + PAGE - 1);
-    setLoading(false);
-    if (err) { setError(frError(err)); return; }
-    const rows = (data ?? []) as unknown as Post[];
-    setPosts(prev => (offset === 0 ? rows : [...prev, ...rows]));
-    setMore(rows.length === PAGE);
-  }, []);
-  useEffect(() => { void load(0); }, [load]);
-
-  async function remove(id: string) {
-    const msg = await callFn('delete-post', { post_id: id });
-    if (msg) setError(msg); else setPosts(p => p.filter(x => x.id !== id));
-  }
-
-  return (
-    <>
-      <section className="hero">
-        <small>VOTRE ESPACE ENTREPRENEURIAL</small>
-        <h1>Les bonnes connexions font avancer les projets.</h1>
-      </section>
-      <Lives userId={userId} />
-      {error && <p className="error" role="alert">{error}</p>}
-      {posts.map(p => <PostCard key={p.id} post={p} userId={userId} canModerate={staff} onDelete={id => void remove(id)} />)}
-      {!loading && posts.length === 0 && !error && <p>Aucune publication pour le moment. Appuie sur ➕ Publier pour lancer la conversation.</p>}
-      {loading && <p>Chargement…</p>}
-      {more && !loading && posts.length > 0 && <button className="secondary" onClick={() => void load(posts.length)}>Voir plus</button>}
-    </>
-  );
-}
-```
-
-
-===== FICHIER : src/components/PostCard.tsx =====
-```tsx
-import { useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
-import { supabase } from '../lib/supabase';
-import { frError } from '../lib/errors';
-import ReportButton from './ReportButton';
-import Attachments from './Attachments';
-import Avatar from './Avatar';
-
-export type Post = { id: string; category?: string; body: string; created_at: string; author_id: string; pinned?: boolean; profiles: { display_name: string; avatar_url?: string | null } | null };
-type Comment = { id: string; body: string; created_at: string; author_id: string; profiles: { display_name: string } | null };
-type Reaction = { user_id: string; reaction: string };
-const REACTIONS: [string, string][] = [['like', '❤️ J’aime'], ['bravo', '👏 Bravo'], ['idea', '💡 Inspirant'], ['support', '🤝 Soutien']];
-
-export default function PostCard({ post, userId, onDelete, canModerate = false }: { post: Post; userId: string; onDelete: (id: string) => void; canModerate?: boolean }) {
-  const [reactions, setReactions] = useState<Reaction[]>([]);
-  const [comments, setComments] = useState<Comment[] | null>(null);
-  const [draft, setDraft] = useState('');
-  const [pinned, setPinned] = useState(!!post.pinned);
-  const [error, setError] = useState('');
-
-  async function loadReactions() {
-    const { data, error: err } = await supabase.from('reactions').select('user_id,reaction').eq('post_id', post.id);
-    if (err) setError(frError(err)); else setReactions((data ?? []) as Reaction[]);
-  }
-  async function loadComments() {
-    const { data, error: err } = await supabase.from('comments').select('id,body,created_at,author_id,profiles(display_name)')
-      .eq('post_id', post.id).is('deleted_at', null).order('created_at').limit(100);
-    if (err) setError(frError(err)); else setComments((data ?? []) as unknown as Comment[]);
-  }
-  useEffect(() => { void loadReactions(); }, [post.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  async function react(kind: string) {
-    setError('');
-    const mine = reactions.find(r => r.user_id === userId);
-    if (mine) {
-      const { error: err } = await supabase.from('reactions').delete().eq('post_id', post.id).eq('user_id', userId);
-      if (err) { setError(frError(err)); return; }
-    }
-    if (!mine || mine.reaction !== kind) {
-      const { error: err } = await supabase.from('reactions').insert({ post_id: post.id, user_id: userId, reaction: kind });
-      if (err) { setError(frError(err)); }
-    }
-    void loadReactions();
-  }
-
-  async function togglePin() {
-    setError('');
-    const next = !pinned;
-    setPinned(next);
-    const { error: err } = await supabase.rpc('komya_toggle_pin', { p_pid: post.id });
-    if (err) { setPinned(!next); setError(frError(err)); }
-  }
-
-  async function addComment(e: FormEvent) {
-    e.preventDefault();
-    const { error: err } = await supabase.from('comments').insert({ post_id: post.id, author_id: userId, body: draft.trim() });
-    if (err) setError(frError(err)); else { setDraft(''); void loadComments(); }
-  }
-  async function removeComment(id: string) {
-    const { error: err } = await supabase.from('comments').update({ deleted_at: new Date().toISOString() }).eq('id', id);
-    if (err) setError(frError(err)); else setComments(c => (c ?? []).filter(x => x.id !== id));
-  }
-
-  const mine = reactions.find(r => r.user_id === userId)?.reaction;
-  return (
-    <article className="card">
-      <p style={{ display: 'flex', alignItems: 'center', gap: 8, margin: 0 }}><Avatar name={post.profiles?.display_name ?? 'M'} url={post.profiles?.avatar_url} size={36} /><b>{post.profiles?.display_name ?? 'Membre KOMYA'}</b>{pinned && <small>📌 épinglé</small>}</p> {post.category && <small>{post.category}</small>}
-      <p style={{ whiteSpace: 'pre-wrap' }}>{post.body}</p>
-      <Attachments postId={post.id} />
-      <small>{new Date(post.created_at).toLocaleString('fr-FR')}</small>
-      <div className="row">
-        {REACTIONS.map(([k, label]) => (
-          <button key={k} className={mine === k ? '' : 'secondary'} onClick={() => void react(k)}>
-            {label} {reactions.filter(r => r.reaction === k).length || ''}
-          </button>
-        ))}
-        <button className="secondary" onClick={() => (comments ? setComments(null) : void loadComments())}>Commentaires</button>
-        {canModerate && <button className="secondary" onClick={() => void togglePin()}>{pinned ? 'Désépingler' : '📌 Épingler'}</button>}
-        {(post.author_id === userId || canModerate)
-          ? <button className="secondary" onClick={() => onDelete(post.id)}>Supprimer</button>
-          : <ReportButton userId={userId} targetType="post" targetId={post.id} />}
-      </div>
-      {error && <p className="error" role="alert">{error}</p>}
-      {comments && (
-        <div className="comments">
-          {comments.length === 0 && <small>Aucun commentaire.</small>}
-          {comments.map(c => (
-            <p key={c.id}>
-              <b>{c.profiles?.display_name ?? 'Membre KOMYA'}</b> : {c.body}{' '}
-              {c.author_id === userId
-                ? <button className="secondary" onClick={() => void removeComment(c.id)}>Supprimer</button>
-                : <ReportButton userId={userId} targetType="comment" targetId={c.id} />}
-            </p>
-          ))}
-          <form onSubmit={e => void addComment(e)}>
-            <input aria-label="Votre commentaire" placeholder="Votre commentaire" maxLength={2000} value={draft} onChange={e => setDraft(e.target.value)} />
-            <button disabled={!draft.trim()}>Commenter</button>
-          </form>
-        </div>
-      )}
-    </article>
-  );
-}
-```
-
-
-===== FICHIER : src/components/NetworkView.tsx =====
-```tsx
-import { useCallback, useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
-import { frError } from '../lib/errors';
-import { callFn } from '../lib/functions';
-import type { Network } from './Networks';
-import PostCard from './PostCard';
-import type { Post } from './PostCard';
-import PostComposer from './PostComposer';
-
-type Member = { user_id: string; role: string; status: string; profiles: { display_name: string } | null };
-type Found = { id: string; display_name: string };
-
-export default function NetworkView({ network, userId, myRole, onBack }: { network: Network; userId: string; myRole: string | null; onBack: () => void }) {
-  const [posts, setPosts] = useState<Post[]>([]);
-  const [members, setMembers] = useState<Member[]>([]);
-  const [search, setSearch] = useState('');
-  const [found, setFound] = useState<Found[]>([]);
-  const [msg, setMsg] = useState('');
-  const [error, setError] = useState('');
-  const manager = myRole === 'owner' || myRole === 'moderator';
-
-  const load = useCallback(async () => {
-    const [p, m] = await Promise.all([
-      supabase.from('posts').select('id,body,created_at,author_id,category,pinned,profiles!posts_author_id_fkey(display_name,avatar_url)').eq('network_id', network.id).is('deleted_at', null).order('pinned', { ascending: false }).order('created_at', { ascending: false }).limit(50),
-      supabase.from('network_members').select('user_id,role,status,profiles(display_name)').eq('network_id', network.id).in('status', ['active', 'pending']),
-    ]);
-    const err = p.error ?? m.error;
-    if (err) { setError(frError(err)); return; }
-    setPosts((p.data ?? []) as unknown as Post[]);
-    setMembers((m.data ?? []) as unknown as Member[]);
-  }, [network.id]);
-  useEffect(() => { void load(); }, [load]);
-
-  async function removePost(id: string) {
-    const m = await callFn('delete-post', { post_id: id });
-    if (m) setError(m); else void load();
-  }
-  async function deleteNetwork() {
-    if (!window.confirm('Supprimer définitivement ce réseau ? Toutes ses publications seront perdues. Cette action est irréversible.')) return;
-    const { error: err } = await supabase.rpc('komya_delete_network', { p_nid: network.id });
-    if (err) setError(frError(err)); else onBack();
-  }
-  async function decide(uid: string, status: 'active' | 'rejected' | 'removed') {
-    const { error: err } = await supabase.from('network_members').update({ status }).eq('network_id', network.id).eq('user_id', uid);
-    if (err) setError(frError(err)); else void load();
-  }
-  async function leave() {
-    const { error: err } = await supabase.rpc('komya_leave_network', { nid: network.id });
-    if (err) setError(frError(err)); else onBack();
-  }
-  async function find() {
-    const term = search.trim().replace(/[%_]/g, '');
-    if (!term) return;
-    const { data, error: err } = await supabase.from('profiles').select('id,display_name').ilike('display_name', `%${term}%`).neq('id', userId).limit(8);
-    if (err) setError(frError(err)); else setFound((data ?? []) as Found[]);
-  }
-  async function invite(uid: string) {
-    const { error: err } = await supabase.rpc('komya_invite_to_network', { nid: network.id, uid });
-    if (err) setError(frError(err)); else setMsg('Invitation envoyée.');
-  }
-
-  const pending = members.filter(m => m.status === 'pending');
-  const active = members.filter(m => m.status === 'active');
-  return (
-    <>
-      <button className="secondary" onClick={onBack}>← Réseaux</button>
-      <h2>{network.name}</h2>
-      <p><small className="cat">{network.visibility === 'private' ? 'Réseau privé : seuls les membres voient les contenus' : 'Réseau public : tout le monde peut lire, les membres publient'}</small></p>
-      <p>{network.description}</p>
-      {error && <p className="error" role="alert">{error}</p>}
-      {msg && <p role="status">{msg}</p>}
-      {myRole ? <PostComposer userId={userId} networkId={network.id} onPosted={() => void load()} /> : <p><small>Rejoins ce réseau pour publier et réagir.</small></p>}
-      {posts.length === 0 && <p>Aucune publication dans ce réseau pour le moment.</p>}
-      {posts.map(p => <PostCard key={p.id} post={p} userId={userId} canModerate={manager} onDelete={id => void removePost(id)} />)}
-      <div className="card">
-        <b>Membres ({active.length})</b>
-        {active.map(m => (
-          <p key={m.user_id}>{m.profiles?.display_name ?? 'Membre'} <small>{m.role === 'owner' ? 'Responsable' : m.role === 'moderator' ? 'Modérateur' : 'Membre'}</small>{' '}
-            {manager && m.role === 'member' && m.user_id !== userId && <button className="secondary" onClick={() => void decide(m.user_id, 'removed')}>Retirer</button>}
-          </p>
-        ))}
-      </div>
-      {manager && (
-        <>
-          {pending.length > 0 && (
-            <div className="card">
-              <b>Demandes en attente</b>
-              {pending.map(m => (
-                <p key={m.user_id}>{m.profiles?.display_name ?? 'Membre'}{' '}
-                  <button onClick={() => void decide(m.user_id, 'active')}>Accepter</button>{' '}
-                  <button className="secondary" onClick={() => void decide(m.user_id, 'rejected')}>Refuser</button>
-                </p>
-              ))}
-            </div>
-          )}
-          <div className="card">
-            <b>Inviter un membre</b>
-            <input aria-label="Nom du membre" placeholder="Nom du membre" value={search} onChange={e => setSearch(e.target.value)} />
-            <button className="secondary" onClick={() => void find()}>Rechercher</button>
-            {found.map(f => <p key={f.id}>{f.display_name} <button onClick={() => void invite(f.id)}>Inviter</button></p>)}
-          </div>
-        </>
-      )}
-      {myRole && myRole !== 'owner' && <button className="secondary" onClick={() => void leave()}>Quitter le réseau</button>}
-      {myRole === 'owner' && <button className="secondary" onClick={() => void deleteNetwork()}>Supprimer le réseau</button>}
-    </>
-  );
-}
-```
-
-
-===== FICHIER : supabase/migrations/0007_komya_social_admin.sql =====
-```sql
--- 0007 : épinglage des publications, suppression de réseau
-alter table public.posts add column if not exists pinned boolean not null default false;
-create index if not exists komya_posts_pinned_idx on public.posts(pinned desc, created_at desc) where deleted_at is null;
-
--- Épingler / désépingler : responsable ou modérateur du réseau, ou équipe KOMYA
-create or replace function public.komya_toggle_pin(p_pid uuid)
-returns void language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-  v_uid uuid := auth.uid();
-  v_nid uuid;
-  v_ok boolean := false;
-begin
-  if v_uid is null then raise exception 'Connexion requise'; end if;
-  select network_id into v_nid from public.posts where id = p_pid;
-  if v_nid is not null then
-    perform 1 from public.network_members
-      where network_id = v_nid and user_id = v_uid and status = 'active'
-        and role in ('owner','moderator');
-    v_ok := found;
-  end if;
-  if not v_ok then
-    perform 1 from public.user_roles where user_id = v_uid and role in ('admin','moderator');
-    v_ok := found;
-  end if;
-  if not v_ok then raise exception 'Non autorisé à épingler cette publication'; end if;
-  update public.posts set pinned = not pinned where id = p_pid;
-end $$;
-
--- Supprimer un réseau : responsable uniquement ; supprime publications et membres
-create or replace function public.komya_delete_network(p_nid uuid)
-returns void language plpgsql security definer set search_path = public, pg_temp as $$
-declare v_uid uuid := auth.uid();
-begin
-  if v_uid is null then raise exception 'Connexion requise'; end if;
-  perform 1 from public.network_members
-    where network_id = p_nid and user_id = v_uid and role = 'owner' and status = 'active';
-  if not found then raise exception 'Seul le responsable du réseau peut le supprimer'; end if;
-  begin
-    delete from public.post_attachments where post_id in (select id from public.posts where network_id = p_nid);
-  exception when undefined_table then null;
-  end;
-  begin
-    delete from public.attachments where post_id in (select id from public.posts where network_id = p_nid);
-  exception when undefined_table then null;
-  end;
-  delete from public.comments where post_id in (select id from public.posts where network_id = p_nid);
-  delete from public.reactions where post_id in (select id from public.posts where network_id = p_nid);
-  delete from public.posts where network_id = p_nid;
-  delete from public.network_members where network_id = p_nid;
-  delete from public.networks where id = p_nid;
-end $$;
-```
-
-
-===== FICHIER : supabase/migrations/0008_komya_statuses.sql =====
-```sql
--- 0008 : statuts éphémères (24 h, 5 actifs maximum par membre) — table conservée, interface retirée en v1.3
-create table if not exists public.statuses(
-  id uuid primary key default gen_random_uuid(),
-  author_id uuid not null references public.profiles(id) on delete cascade,
-  body text not null check(char_length(body) between 1 and 500),
-  created_at timestamptz not null default now(),
-  expires_at timestamptz not null
-);
-alter table public.statuses enable row level security;
-
-drop policy if exists komya_statuses_read on public.statuses;
-create policy komya_statuses_read on public.statuses for select to authenticated using(expires_at > now());
-
-drop policy if exists komya_statuses_insert on public.statuses;
-create policy komya_statuses_insert on public.statuses for insert to authenticated with check(
-  author_id = auth.uid()
-  and expires_at > now()
-  and (select count(*) from public.statuses s where s.author_id = auth.uid() and s.expires_at > now()) < 5
-);
-
-drop policy if exists komya_statuses_delete on public.statuses;
-create policy komya_statuses_delete on public.statuses for delete to authenticated using(author_id = auth.uid());
-
-create index if not exists komya_statuses_expires_idx on public.statuses(expires_at);
-```
-
-
-===== FICHIER : supabase/migrations/0009_komya_cleanup_resources.sql =====
-```sql
--- 0009 : nettoyage du catalogue — ne garder que Trakki et SikaBoss
-do $$ begin
-  delete from public.resource_reviews where resource_id in (
-    select id from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%');
-exception when undefined_table then null; end $$;
-do $$ begin
-  delete from public.resource_access where resource_id in (
-    select id from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%');
-exception when undefined_table then null; end $$;
-do $$ begin
-  delete from public.resources where lower(title) not like '%trakki%' and lower(title) not like '%sikaboss%';
-end $$;
-```
-
-
-===== FICHIER : supabase/migrations/0010_komya_lives.sql =====
-```sql
--- 0010 : Directs KOMYA (salons en temps réel, sans vidéo — adapté aux connexions faibles)
-create table if not exists public.lives(
-  id uuid primary key default gen_random_uuid(),
-  host_id uuid not null references public.profiles(id) on delete cascade,
-  title text not null check(char_length(title) between 3 and 120),
-  description text not null default '',
-  status text not null default 'live' check(status in ('live','ended')),
-  created_at timestamptz not null default now(),
-  ended_at timestamptz
-);
-create table if not exists public.live_messages(
-  id uuid primary key default gen_random_uuid(),
-  live_id uuid not null references public.lives(id) on delete cascade,
-  author_id uuid not null references public.profiles(id) on delete cascade,
-  body text not null check(char_length(body) between 1 and 1000),
-  created_at timestamptz not null default now()
-);
-alter table public.lives enable row level security;
-alter table public.live_messages enable row level security;
-
-drop policy if exists komya_lives_read on public.lives;
-create policy komya_lives_read on public.lives for select to authenticated using(true);
-drop policy if exists komya_lives_insert on public.lives;
-create policy komya_lives_insert on public.lives for insert to authenticated with check(host_id = auth.uid());
-drop policy if exists komya_lives_update on public.lives;
-create policy komya_lives_update on public.lives for update to authenticated using(host_id = auth.uid()) with check(host_id = auth.uid());
-drop policy if exists komya_lives_delete on public.lives;
-create policy komya_lives_delete on public.lives for delete to authenticated using(host_id = auth.uid() or public.komya_is_staff());
-
-drop policy if exists komya_live_messages_read on public.live_messages;
-create policy komya_live_messages_read on public.live_messages for select to authenticated using(true);
-drop policy if exists komya_live_messages_insert on public.live_messages;
-create policy komya_live_messages_insert on public.live_messages for insert to authenticated with check(
-  author_id = auth.uid() and exists(select 1 from public.lives l where l.id = live_id and l.status = 'live')
-);
-
-create index if not exists komya_live_messages_live_idx on public.live_messages(live_id, created_at);
-create index if not exists komya_lives_status_idx on public.lives(status, created_at desc);
-
--- Temps réel : autoriser la diffusion des messages de direct
-do $$ begin
-  alter publication supabase_realtime add table public.live_messages;
-exception when duplicate_object then null;
-  when undefined_object then null;
-end $$;
-```
-
-
-===== FICHIER : supabase/functions/delete-account/index.ts =====
-```ts
-// Edge Function : supprime définitivement le compte de l'appelant (auth + données en cascade).
-// Déjà déployée par l'administrateur. Nom : delete-account
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
-
-Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
-  if (req.method !== 'POST') return new Response(JSON.stringify({ error: 'Méthode non autorisée' }), { status: 405, headers: { ...CORS, 'Content-Type': 'application/json' } });
-  try {
-    const authHeader = req.headers.get('Authorization') ?? '';
-    const token = authHeader.replace(/^Bearer\s+/i, '');
-    if (!token) return new Response(JSON.stringify({ error: 'Connexion requise' }), { status: 401, headers: { ...CORS, 'Content-Type': 'application/json' } });
-
-    const admin = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-      { auth: { autoRefreshToken: false, persistSession: false } },
-    );
-
-    const { data: userData, error: userErr } = await admin.auth.getUser(token);
-    if (userErr || !userData?.user) {
-      return new Response(JSON.stringify({ error: 'Session invalide' }), { status: 401, headers: { ...CORS, 'Content-Type': 'application/json' } });
-    }
-    const uid = userData.user.id;
-
-    const { error: delErr } = await admin.auth.admin.deleteUser(uid);
-    if (delErr) {
-      return new Response(JSON.stringify({ error: delErr.message }), { status: 400, headers: { ...CORS, 'Content-Type': 'application/json' } });
-    }
-    return new Response(JSON.stringify({ ok: true }), { headers: { ...CORS, 'Content-Type': 'application/json' } });
-  } catch (e) {
-    return new Response(JSON.stringify({ error: (e as Error).message }), { status: 500, headers: { ...CORS, 'Content-Type': 'application/json' } });
-  }
-});
-```
-
 ===== FICHIER : src/App.tsx =====
 ```tsx
 import { useCallback, useEffect, useState } from 'react';
@@ -978,4 +376,62 @@ export default function Notifications({ userId, onChange }: { userId: string; on
     </>
   );
 }
+```
+
+===== FICHIER : src/lib/image.ts =====
+```ts
+export const MAX_FILE = 1572864; // 1,5 Mo
+export const MAX_POST = 3000;
+export const MAX_FILES = 4;
+export const MAX_LINKS = 3;
+const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', pdf: 'application/pdf', txt: 'text/plain', csv: 'text/csv',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+export const extOf = (n: string) => (n.split('.').pop() ?? '').toLowerCase();
+export const mimeOf = (n: string) => MIME[extOf(n)];
+export const prettySize = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1).replace('.', ',')} Mo` : `${Math.max(1, Math.round(b / 1024))} Ko`);
+
+function loadImage(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => { URL.revokeObjectURL(url); resolve(im); };
+    im.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Cette image ne peut pas être lue. Utilise une photo JPG ou PNG.')); };
+    im.src = url;
+  });
+}
+const toBlob = (c: HTMLCanvasElement, q: number): Promise<Blob | null> => new Promise(r => c.toBlob(r, 'image/jpeg', q));
+
+// Réduit automatiquement la photo (faible résolution) pour limiter le stockage.
+export async function compressImage(file: File): Promise<File> {
+  const img = await loadImage(file);
+  let maxDim = 1280, q = 0.72;
+  for (let i = 0; i < 5; i++) {
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale)), h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Cette image ne peut pas être traitée sur ton appareil.');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+    const blob = await toBlob(canvas, q);
+    if (blob && blob.size <= MAX_FILE) return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+    maxDim = Math.round(maxDim * 0.75); q = Math.max(0.4, q - 0.1);
+  }
+  throw new Error('Cette image est trop lourde même après réduction. Choisis-en une autre.');
+}
+
+// Photo de profil : carré recadré au centre, 512 px, léger.
+export async function compressAvatar(file: File): Promise<File> {
+  const img = await loadImage(file);
+  const side = Math.min(img.naturalWidth, img.naturalHeight);
+  const sx = Math.round((img.naturalWidth - side) / 2), sy = Math.round((img.naturalHeight - side) / 2);
+  const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Cette image ne peut pas être traitée sur ton appareil.');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 512, 512); ctx.drawImage(img, sx, sy, side, side, 0, 0, 512, 512);
+  const blob = await toBlob(canvas, 0.8);
+  if (!blob) throw new Error('Cette image ne peut pas être traitée sur ton appareil.');
+  return new File([blob], 'avatar.jpg', { type: 'image/jpeg' });
+}
+
+export const compressSquare = compressAvatar;
 ```
