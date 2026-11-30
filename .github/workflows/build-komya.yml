@@ -21,12 +21,18 @@ jobs:
       - name: Installer les dépendances
         run: npm install --no-audit --no-fund
 
-      - name: Construire la version HTML unique (facultative)
-        continue-on-error: true
+      - name: Construire la version HTML unique (journal conservé)
         run: |
-          npm i -D vite-plugin-singlefile@latest --no-audit --no-fund || true
-          npx vite build --config vite.singlefile.config.mjs || echo "Version HTML unique indisponible pour le moment"
-          if [ -f dist-single/index.html ]; then cp dist-single/index.html komya-hors-ligne.html; fi
+          set +e
+          npx vite build --config vite.singlefile.config.mjs > build-single.log 2>&1
+          echo "exit=$?" >> build-single.log
+          if [ -f dist-single/index.html ]; then
+            cp dist-single/index.html komya-hors-ligne.html
+            echo "OK: html généré" >> build-single.log
+          else
+            echo "ECHEC: pas de dist-single/index.html" >> build-single.log
+          fi
+          tail -n 60 build-single.log
 
       - name: Publier la branche app
         run: |
@@ -34,5 +40,5 @@ jobs:
           git config user.email "builder@users.noreply.github.com"
           git checkout -B app
           git add -A
-          git commit -m "KOMYA v1 : application reconstruite" || echo "Rien à committer"
+          git commit -m "KOMYA v1 : application reconstruite (+ journal build HTML)" || echo "Rien à committer"
           git push --force origin app
