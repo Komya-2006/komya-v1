@@ -19,7 +19,9 @@ jobs:
         run: bash scripts/reconstruct.sh
 
       - name: Installer les dépendances
-        run: npm install --no-audit --no-fund
+        run: |
+          npm install --no-audit --no-fund
+          npm i -D vite-plugin-singlefile@2.3.4 --no-audit --no-fund
 
       - name: Construire la version HTML unique (journal conservé)
         run: |
@@ -32,7 +34,7 @@ jobs:
           else
             echo "ECHEC: pas de dist-single/index.html" >> build-single.log
           fi
-          tail -n 60 build-single.log
+          tail -n 40 build-single.log
 
       - name: Publier la branche app
         run: |
@@ -40,5 +42,5 @@ jobs:
           git config user.email "builder@users.noreply.github.com"
           git checkout -B app
           git add -A
-          git commit -m "KOMYA v1 : application reconstruite (+ journal build HTML)" || echo "Rien à committer"
+          git commit -m "KOMYA v1 : application reconstruite (+ HTML hors ligne si disponible)" || echo "Rien à committer"
           git push --force origin app
